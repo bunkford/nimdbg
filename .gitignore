@@ -1,0 +1,5 @@
+bin/
+*.vsix
+nimcache/
+tests/test_dap
+nimdbg_main_*.nim

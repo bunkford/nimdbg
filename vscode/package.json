@@ -1,0 +1,113 @@
+{
+  "name": "nimdbg",
+  "displayName": "nimdbg (Nim debugger)",
+  "description": "A debugger for Nim written in Nim: breakpoints with conditions, stepping across modules and threads, expressions, call stack and expandable variables. Needs only the Nim compiler.",
+  "version": "0.5.0",
+  "publisher": "nimdbg",
+  "license": "MIT",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Debuggers"],
+  "keywords": ["nim", "debugger", "debug"],
+  "main": "./extension.js",
+  "activationEvents": ["onDebug", "onLanguage:nim"],
+  "contributes": {
+    "breakpoints": [{ "language": "nim" }, { "language": "nimble" }],
+    "configuration": {
+      "title": "nimdbg",
+      "properties": {
+        "nimdbg.nimPath": {
+          "type": "string",
+          "default": "nim",
+          "description": "The Nim compiler used to build the debugger and the programs being debugged."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "nimdbg",
+        "label": "Nim (nimdbg)",
+        "languages": ["nim"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .nim file to debug.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Command-line arguments for the program.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Folder to run the program in (default: the file's folder).",
+                "default": "${fileDirname}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop on the first statement of the main module.",
+                "default": true
+              },
+              "console": {
+                "type": "string",
+                "enum": ["internalConsole", "integratedTerminal", "externalTerminal"],
+                "description": "Where the program runs. Use integratedTerminal for programs that read the keyboard or draw full-screen.",
+                "default": "internalConsole"
+              },
+              "nimFlags": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Extra flags for the Nim compiler when building the program, e.g. [\"-d:release\"].",
+                "default": []
+              },
+              "alsoDebug": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Source folders outside the project whose modules should be debuggable too (a package's folder, a vendored library). Imports are looked up relative to these folders.",
+                "default": []
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "name": "nimdbg: debug current Nim file",
+            "type": "nimdbg",
+            "request": "launch",
+            "program": "${file}",
+            "cwd": "${fileDirname}",
+            "stopOnEntry": true
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "nimdbg: debug current Nim file",
+            "body": {
+              "name": "nimdbg: debug current Nim file",
+              "type": "nimdbg",
+              "request": "launch",
+              "program": "^\"\\${file}\"",
+              "cwd": "^\"\\${fileDirname}\"",
+              "stopOnEntry": true
+            }
+          },
+          {
+            "label": "nimdbg: debug in the integrated terminal",
+            "body": {
+              "name": "nimdbg: debug in terminal",
+              "type": "nimdbg",
+              "request": "launch",
+              "program": "^\"\\${file}\"",
+              "cwd": "^\"\\${fileDirname}\"",
+              "console": "integratedTerminal"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
