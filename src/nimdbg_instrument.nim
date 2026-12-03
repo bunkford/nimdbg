@@ -80,7 +80,13 @@ proc wrapperFor(source: string): string =
   let file = dir / (name & ".nim")
   let content = "import nimdbg_instrument\ndebugFile(" & escape(source) & ", false)\n"
   if not fileExists(file) or staticRead(file) != content:
-    discard staticExec("mkdir -p " & quoteShell(dir))
+    # createDir is not available at compile time, so a shell command does it.
+    when defined(windows):
+      # cmd.exe's own mkdir (there may be no mkdir.exe); it makes parent
+      # folders too, and complains if the folder already exists.
+      discard staticExec("cmd /c if not exist " & quoteShell(dir) & " mkdir " & quoteShell(dir))
+    else:
+      discard staticExec("mkdir -p " & quoteShell(dir))
     writeFile(file, content)
   dir / name
 
