@@ -21,4 +21,4 @@ task test, "Run the end-to-end test":
 
 task vsix, "Build the VS Code extension package":
   exec "nim c --hints:off -o:bin/nimdbg src/nimdbg.nim"
-  exec "bin/nimdbg package"
+  exec (when defined(windows): r"bin\nimdbg.exe" else: "bin/nimdbg") & " package"

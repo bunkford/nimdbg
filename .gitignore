@@ -3,3 +3,4 @@ bin/
 nimcache/
 tests/test_dap
 nimdbg_main_*.nim
+tests/test_dap.exe

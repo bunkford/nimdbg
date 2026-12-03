@@ -19,6 +19,7 @@ proc newExecutable(vscode: JsObject, command: cstring, args: seq[cstring]): JsOb
 proc newError(message: cstring): JsObject {.importjs: "new Error(#)".}
 
 var module {.importc, nodecl.}: JsObject
+var process {.importc, nodecl.}: JsObject
 
 let
   vscode = require("vscode")
@@ -30,7 +31,8 @@ proc ensureBuilt(context: JsObject): JsObject =
   ## A promise for the path of the compiled debugger, building it if needed.
   let version = context.extension.packageJSON.version.to(cstring)
   let storage = context.globalStorageUri.fsPath.to(cstring)
-  let binary = path.join(storage, cstring("nimdbg-" & $version)).to(cstring)
+  let exe = if process.platform.to(cstring) == cstring"win32": ".exe" else: ""
+  let binary = path.join(storage, cstring("nimdbg-" & $version & exe)).to(cstring)
   if fs.existsSync(binary).to(bool):
     return resolved(binary.toJs)
 

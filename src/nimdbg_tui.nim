@@ -3,9 +3,13 @@
 ## It runs in its own process, so a crash in the program cannot take the UI
 ## (or the terminal's state) down with it.
 
-import std/[posix, termios, os, strutils, json, tables, sets, terminal]
+import std/[os, strutils, json, tables, sets, terminal]
 from std/unicode import runeLen, runeSubStr
-import nimdbg_dapio
+import nimdbg_dapio, nimdbg_child
+when defined(windows):
+  import std/winlean
+else:
+  import std/[posix, termios]
 
 type
   FrameInfo = object
@@ -17,8 +21,8 @@ type
   Key = enum kNone, kUp, kDown, kPageUp, kPageDown, kEnter, kTab, kEsc, kBackspace, kChar
   Prompt = enum pNone, pEvaluate, pWatch, pCondition
   Ui = object
-    toProg, fromProg, childOut: cint
-    childPid: Pid
+    toProg, fromProg, childOut: Fd
+    child: Child
     reqSeq: int
     events: seq[JsonNode]
     running, ended: bool
@@ -45,55 +49,121 @@ type
     message: string                     # …with this explanation
 
 var
-  ttyFd: cint = -1
-  savedTty: Termios
+  ttyFd = noFd        # the keyboard
   screenOpen = false
 
-proc ttyWrite(s: string) =
-  if s.len > 0: discard posix.write(ttyFd, unsafeAddr s[0], s.len)
+when defined(windows):
+  proc getConsoleOutputCP(): uint32 {.stdcall, dynlib: "kernel32", importc: "GetConsoleOutputCP".}
+  proc setConsoleOutputCP(cp: uint32): int32 {.stdcall, dynlib: "kernel32", importc: "SetConsoleOutputCP".}
 
-proc openScreen() =
-  ttyFd = posix.open("/dev/tty", O_RDWR)
-  if ttyFd < 0: quit("nimdbg: the terminal UI needs a terminal", 1)
-  discard tcGetAttr(ttyFd, addr savedTty)
-  var raw = savedTty
-  # No echo, no line buffering, and Ctrl-C arrives as a key (it means "pause").
-  raw.c_lflag = raw.c_lflag and not (ICANON or ECHO or ISIG)
-  raw.c_cc[VMIN] = 1.char
-  raw.c_cc[VTIME] = 0.char
-  discard tcSetAttr(ttyFd, TCSANOW, addr raw)
-  ttyWrite "\e[?1049h\e[?25l\e[?7l\e[2J"
-  screenOpen = true
+  var
+    ttyOut = noFd     # the screen
+    savedIn, savedOut: int32
+    savedCP: uint32
 
-proc closeScreen() =
-  if not screenOpen: return
-  screenOpen = false
-  ttyWrite "\e[0m\e[?7h\e[?25h\e[?1049l"
-  discard tcSetAttr(ttyFd, TCSANOW, addr savedTty)
+  proc ttyWrite(s: string) =
+    if s.len > 0: discard writeSome(ttyOut, unsafeAddr s[0], s.len)
 
-proc readKey(ch: var char): Key =
-  var c: char
-  if posix.read(ttyFd, addr c, 1) != 1: return kNone
-  case c
-  of '\r', '\n': return kEnter
-  of '\t': return kTab
-  of '\x7f', '\b': return kBackspace
-  of '\e':
-    if not hasInput(ttyFd, 25): return kEsc
-    var a, b: char
-    if posix.read(ttyFd, addr a, 1) != 1 or (a != '[' and a != 'O'): return kNone
-    if posix.read(ttyFd, addr b, 1) != 1: return kNone
-    case b
-    of 'A': return kUp
-    of 'B': return kDown
-    of '5', '6':
-      var tilde: char
-      discard posix.read(ttyFd, addr tilde, 1)
-      return if b == '5': kPageUp else: kPageDown
-    else: return kNone
-  else:
-    ch = c
-    return kChar
+  proc openConsole(name: string): Fd =
+    result = createFileW(newWideCString(name), GENERIC_READ or GENERIC_WRITE,
+                         FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, 0, 0)
+    if result == INVALID_HANDLE_VALUE: quit("nimdbg: the terminal UI needs a console", 1)
+
+  proc openScreen() =
+    ttyFd = openConsole("CONIN$")
+    ttyOut = openConsole("CONOUT$")
+    discard getConsoleMode(ttyFd, addr savedIn)
+    discard getConsoleMode(ttyOut, addr savedOut)
+    savedCP = getConsoleOutputCP()
+    # Keys one at a time, no echo, and Ctrl-C arrives as a key (it means
+    # "pause"): no ENABLE_PROCESSED_INPUT (1), ENABLE_LINE_INPUT (2),
+    # ENABLE_ECHO_INPUT (4), ENABLE_MOUSE_INPUT (0x10) or VT input (0x200).
+    discard setConsoleMode(ttyFd, savedIn and not 0x217'i32)
+    # The screen understands the same escape sequences as a POSIX terminal
+    # (ENABLE_VIRTUAL_TERMINAL_PROCESSING), and UTF-8.
+    discard setConsoleMode(ttyOut, savedOut or 0x4'i32)
+    discard setConsoleOutputCP(65001)
+    ttyWrite "\e[?1049h\e[?25l\e[?7l\e[2J"
+    screenOpen = true
+
+  proc closeScreen() =
+    if not screenOpen: return
+    screenOpen = false
+    ttyWrite "\e[0m\e[?7h\e[?25h\e[?1049l"
+    discard setConsoleMode(ttyFd, savedIn)
+    discard setConsoleMode(ttyOut, savedOut)
+    discard setConsoleOutputCP(savedCP)
+
+  proc readKey(ch: var char): Key =
+    var r: InputRecord
+    var n: uint32
+    while true:
+      if readConsoleInput(ttyFd, addr r, 1, addr n) == 0 or n == 0: return kNone
+      if r.isKey: break
+    case r.virtualKey
+    of vkUp: return kUp
+    of vkDown: return kDown
+    of vkPrior: return kPageUp
+    of vkNext: return kPageDown
+    else: discard
+    case r.ch
+    of 13, 10: kEnter
+    of 9: kTab
+    of 8, 0x7f: kBackspace
+    of 27: kEsc
+    of 1 .. 7, 11, 12, 14 .. 26, 28 .. 0x7e:
+      ch = r.ch.char
+      kChar
+    else: kNone   # outside ASCII
+
+else:
+  var savedTty: Termios
+
+  proc ttyWrite(s: string) =
+    if s.len > 0: discard posix.write(ttyFd, unsafeAddr s[0], s.len)
+
+  proc openScreen() =
+    ttyFd = posix.open("/dev/tty", O_RDWR)
+    if ttyFd < 0: quit("nimdbg: the terminal UI needs a terminal", 1)
+    discard tcGetAttr(ttyFd, addr savedTty)
+    var raw = savedTty
+    # No echo, no line buffering, and Ctrl-C arrives as a key (it means "pause").
+    raw.c_lflag = raw.c_lflag and not (ICANON or ECHO or ISIG)
+    raw.c_cc[VMIN] = 1.char
+    raw.c_cc[VTIME] = 0.char
+    discard tcSetAttr(ttyFd, TCSANOW, addr raw)
+    ttyWrite "\e[?1049h\e[?25l\e[?7l\e[2J"
+    screenOpen = true
+
+  proc closeScreen() =
+    if not screenOpen: return
+    screenOpen = false
+    ttyWrite "\e[0m\e[?7h\e[?25h\e[?1049l"
+    discard tcSetAttr(ttyFd, TCSANOW, addr savedTty)
+
+  proc readKey(ch: var char): Key =
+    var c: char
+    if posix.read(ttyFd, addr c, 1) != 1: return kNone
+    case c
+    of '\r', '\n': return kEnter
+    of '\t': return kTab
+    of '\x7f', '\b': return kBackspace
+    of '\e':
+      if not hasInput(ttyFd, 25): return kEsc
+      var a, b: char
+      if posix.read(ttyFd, addr a, 1) != 1 or (a != '[' and a != 'O'): return kNone
+      if posix.read(ttyFd, addr b, 1) != 1: return kNone
+      case b
+      of 'A': return kUp
+      of 'B': return kDown
+      of '5', '6':
+        var tilde: char
+        discard posix.read(ttyFd, addr tilde, 1)
+        return if b == '5': kPageUp else: kPageDown
+      else: return kNone
+    else:
+      ch = c
+      return kChar
 
 proc clip(s: string, width: int): string =
   if width <= 0: ""
@@ -481,24 +551,22 @@ proc onEvent(ui: var Ui, msg: JsonNode) =
     ui.ended = true
   else: discard
 
-proc describeExit(status: cint): string =
-  if WIFSIGNALED(status):
-    let sig = WTERMSIG(status)
-    "program crashed (" & (if sig == SIGSEGV: "segmentation fault" else: "signal " & $sig) & ")"
-  else:
-    "program finished (exit code " & $WEXITSTATUS(status) & ")"
+proc describeExit(child: var Child): string =
+  let (code, crash) = child.wait()
+  if crash.len > 0: "program crashed (" & crash & ")"
+  else: "program finished (exit code " & $code & ")"
 
-proc runTui*(toProg, fromProg, childOut: cint, childPid: Pid,
+proc runTui*(toProg, fromProg, childOut: Fd, child: Child,
              mainPath: string, startLine: int) =
-  ## The UI's main loop. `childOut` / `childPid` are -1 / 0 when the program
-  ## runs in another terminal (`nimdbg serve` + `nimdbg attach`).
+  ## The UI's main loop. `childOut` is noFd and `child` was never started
+  ## when the program runs in another terminal (`nimdbg serve` + `nimdbg attach`).
   var ui = Ui(toProg: toProg, fromProg: fromProg, childOut: childOut,
-              childPid: childPid, viewPath: mainPath, cursor: 1, viewTop: 1,
-              separateTerminal: childOut < 0, running: true, status: "starting…",
+              child: child, viewPath: mainPath, cursor: 1, viewTop: 1,
+              separateTerminal: childOut == noFd, running: true, status: "starting…",
               thread: 1)
   ui.expanded.incl "Locals"
   ui.expanded.incl "Globals"
-  signal(SIGPIPE, SIG_IGN)
+  when not defined(windows): signal(SIGPIPE, SIG_IGN)
 
   # Handshake: launch, initial breakpoint, go.
   discard ui.request("launch", %*{"stopOnEntry": startLine <= 0})
@@ -517,55 +585,52 @@ proc runTui*(toProg, fromProg, childOut: cint, childPid: Pid,
       ui.onEvent(e)
     if ui.ended and exitNote.len == 0:
       # Collect whatever the program still printed, and how it ended.
-      if ui.childOut >= 0:
+      if ui.childOut != noFd:
         var buf: array[4096, char]
         while true:
-          let n = posix.read(ui.childOut, addr buf[0], buf.len)
+          let n = readSome(ui.childOut, addr buf[0], buf.len)
           if n <= 0: break
           var text = newString(n)
           copyMem(addr text[0], addr buf[0], n)
           ui.addOutput(text)
-        discard posix.close(ui.childOut)
-        ui.childOut = -1
+        closeFd(ui.childOut)
+        ui.childOut = noFd
       exitNote = "program finished"
-      if ui.childPid != 0:
-        var status: cint
-        if waitpid(ui.childPid, status, 0) == ui.childPid: exitNote = describeExit(status)
+      if ui.child.started: exitNote = describeExit(ui.child)
       ui.status = exitNote
       ui.running = false
       ui.frames = @[]
       ui.vars = @[]
     ui.draw()
 
-    var fds: seq[TPollfd] = @[TPollfd(fd: ttyFd, events: POLLIN)]
-    if not ui.ended: fds.add TPollfd(fd: ui.fromProg, events: POLLIN)
-    if ui.childOut >= 0: fds.add TPollfd(fd: ui.childOut, events: POLLIN)
-    if poll(addr fds[0], Tnfds(fds.len), 500) <= 0: continue   # also redraws on resize
-    for p in fds:
-      if (p.revents and (POLLIN or POLLHUP)) == 0: continue
-      if p.fd == ttyFd:
+    var fds = @[ttyFd]
+    if not ui.ended: fds.add ui.fromProg
+    if ui.childOut != noFd: fds.add ui.childOut
+    let ready = readyToRead(fds, 500)   # the timeout also redraws on resize
+    for i, fd in fds:
+      if not ready[i]: continue
+      if fd == ttyFd:
         var ch: char
         let key = readKey(ch)
         if key == kChar and ch == '\x03' and not ui.running: continue
         if ui.onKey(key, ch):
           if not ui.ended: discard ui.post("disconnect")
-          if ui.childPid != 0 and not ui.ended:
-            discard kill(ui.childPid, SIGKILL)
+          if not ui.ended: ui.child.kill()
           closeScreen()
           if ui.allOutput.len > 0: stdout.write ui.allOutput
           if exitNote.len > 0: echo "nimdbg: ", exitNote
           return
-      elif p.fd == ui.fromProg and not ui.ended:
+      elif fd == ui.fromProg and not ui.ended:
         let msg = readMessage(ui.fromProg)
         if msg.isNil: ui.ended = true
         elif msg{"type"}.getStr == "event": ui.events.add msg
-      elif p.fd == ui.childOut:
+      elif fd == ui.childOut:
         var buf: array[4096, char]
-        let n = posix.read(ui.childOut, addr buf[0], buf.len)
+        let n = readSome(ui.childOut, addr buf[0], buf.len)
         if n > 0:
           var text = newString(n)
           copyMem(addr text[0], addr buf[0], n)
           ui.addOutput(text)
         else:
-          discard posix.close(ui.childOut)   # the program closed its output
-          ui.childOut = -1
+          closeFd(ui.childOut)   # the program closed its output
+          ui.childOut = noFd

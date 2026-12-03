@@ -17,7 +17,7 @@ const
   toolFile = root / "tests" / "sample" / "proj" / "vendor" / "pkgx" / "tool.nim"
 
 var
-  toDap, fromDap: cint
+  toDap, fromDap: Fd
   seqNo = 0
   failures = 0
   transcript: seq[JsonNode]   # events seen so far
@@ -81,9 +81,9 @@ proc eval(expression: string, frameId: int): string =
 var adapter: Process
 
 proc start(program: string, stopOnEntry: bool, also: seq[string] = @[]) =
-  adapter = startProcess(root / "bin" / "nimdbg", args = ["dap"], options = {})
-  toDap = adapter.inputHandle.cint
-  fromDap = adapter.outputHandle.cint
+  adapter = startProcess(root / "bin" / addFileExt("nimdbg", ExeExt), args = ["dap"], options = {})
+  toDap = Fd(adapter.inputHandle)
+  fromDap = Fd(adapter.outputHandle)
   transcript.setLen(0)
   let init = request("initialize", %*{"adapterID": "nimdbg"})
   check init["body"]{"supportsConditionalBreakpoints"}.getBool, "the adapter offers conditional breakpoints"

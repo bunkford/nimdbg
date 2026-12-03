@@ -23,7 +23,7 @@ import nimdbg_runtime, nimdbg_eval
 
 const
   nimdbgCache {.strdefine.} = ""            # folder for the wrapper modules
-  nimdbgAlso {.strdefine.} = ""             # extra source folders to debug, ':'-separated
+  nimdbgAlso {.strdefine.} = ""             # extra source folders to debug, PathSep-separated
   ownDir = currentSourcePath().parentDir    # never instrument nimdbg itself
 
 type
@@ -112,7 +112,7 @@ proc resolve(ctx: Ctx, path: string): string =
   # Not next to the importing file: maybe in a folder the user asked to have
   # debugged as well (a package, a vendored library).
   if not path.isAbsolute:
-    for dir in nimdbgAlso.split(':'):
+    for dir in nimdbgAlso.split(PathSep):
       if dir.len == 0: continue
       var other = dir / path
       if not other.endsWith(".nim"): other.add ".nim"

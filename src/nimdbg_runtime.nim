@@ -15,7 +15,7 @@
 when not compileOption("threads"):
   {.error: "nimdbg needs --threads:on (the default in Nim 2)".}
 
-import std/[posix, os, strutils, json, exitprocs, locks, volatile, sets]
+import std/[os, strutils, json, exitprocs, locks, volatile, sets]
 import nimdbg_dapio, nimdbg_values, nimdbg_eval
 export nimdbg_values, volatile, nimdbg_eval
 
@@ -134,7 +134,7 @@ var
   breakUncaught = true
   stopOnEntry = true
   configured = false
-  inFd, outFd: cint
+  inFd, outFd: Fd
   dapSeq = 0
   handles: seq[Handle]
   pending: seq[tuple[path: string, bp: Bp]]   # for files not loaded yet
@@ -146,7 +146,10 @@ var
   awaiting: seq[ptr DbgEnv]        # shown as stack frames during this stop
   procs: seq[tuple[name: string, arity: int, thunk: DbgThunk]]
 
-proc exitNow(code: cint) {.importc: "_exit", header: "<unistd.h>", noreturn.}
+when defined(windows):
+  proc exitNow(code: cint) {.importc: "_exit", header: "<stdlib.h>", noreturn.}
+else:
+  proc exitNow(code: cint) {.importc: "_exit", header: "<unistd.h>", noreturn.}
 
 proc `=destroy`*(env: DbgEnv) =
   if env.id != 0 and active:
@@ -1236,9 +1239,10 @@ proc boot() =
   let outPath = getEnv("NIMDBG_DAP_OUT")
   let inPath = getEnv("NIMDBG_DAP_IN")
   if outPath.len == 0 or inPath.len == 0: return   # run as a normal program
-  outFd = posix.open(outPath.cstring, O_WRONLY)
-  inFd = posix.open(inPath.cstring, O_RDONLY)
-  if outFd < 0 or inFd < 0: return
+  let conn = acceptSession(inPath, outPath)
+  if not conn.ok: return
+  inFd = conn.inFd
+  outFd = conn.outFd
   initLock(lock)
   initLock(envLock)
   initCond(resumed)

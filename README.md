@@ -19,8 +19,8 @@ A source-level debugger for [Nim](https://nim-lang.org), written in Nim.
 - Two front ends: **VS Code / code-server**, and a **terminal UI**.
 - The only requirement is the Nim compiler (2.0 or later). No gdb, no lldb.
 
-Developed and tested on Linux. macOS should work (it uses only POSIX calls)
-but is untested. Windows is not supported.
+Developed and tested on Linux and Windows (10 or later). macOS should work
+(it uses only POSIX calls) but is untested.
 
 ## Install
 
@@ -41,7 +41,7 @@ git clone https://github.com/bunkford/nimdbg && cd nimdbg
 nim c -d:release -o:bin/nimdbg src/nimdbg.nim
 ```
 
-Put `bin/nimdbg` on your `PATH`. Keep the `src` folder where it is: the
+Put `bin/nimdbg` (`bin\nimdbg.exe` on Windows) on your `PATH`. Keep the `src` folder where it is: the
 debugger compiles those files into the programs it debugs.
 
 ## Use
@@ -73,7 +73,7 @@ Open a `.nim` file, set breakpoints in the gutter, and press F5. Without a
 | `stopOnEntry` | Stop on the first statement of the main module. Default: `true`. |
 | `console` | `internalConsole` shows output in the Debug Console. `integratedTerminal` runs the program in a terminal, for programs that read the keyboard or draw full-screen. |
 | `nimFlags` | Extra compiler flags, such as `["-d:release"]`. |
-| `alsoDebug` | Source folders outside the project whose modules should be debuggable too: a package's folder, a vendored library. An `import pkg/module` is looked up as `<folder>/pkg/module.nim`. On the command line: the `NIMDBG_ALSO` environment variable, folders separated by `:`. |
+| `alsoDebug` | Source folders outside the project whose modules should be debuggable too: a package's folder, a vendored library. An `import pkg/module` is looked up as `<folder>/pkg/module.nim`. On the command line: the `NIMDBG_ALSO` environment variable, folders separated by `:` (`;` on Windows). |
 
 Right-click the gutter for a conditional breakpoint (an expression), a hit
 count (`5`, `>= 5`, `== 5`, `% 5` for every fifth pass) or a logpoint (a
@@ -165,7 +165,8 @@ It recompiles the program with the debugger woven in:
 3. The program is linked with a small run-time (`src/nimdbg_runtime.nim`).
    It starts one extra thread, which speaks the
    [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/)
-   over two named pipes for the whole life of the program. When a thread
+   over two named pipes (FIFOs on Linux and macOS, `\\.\pipe\…` pipes on
+   Windows) for the whole life of the program. When a thread
    stops, the others park at their next statement.
 4. `nimdbg` is the other end of those pipes: `nimdbg dap` relays to VS Code,
    and the terminal UI is a client of the same protocol.
@@ -233,6 +234,8 @@ bin/nimdbg install-vscode   # builds the .vsix and installs it
 | `src/nimdbg_eval.nim` | The expression evaluator. |
 | `src/nimdbg_tui.nim` | Terminal UI. |
 | `src/nimdbg_dapio.nim` | Protocol framing and the named-pipe session. |
+| `src/nimdbg_sys.nim` | Pipe reads, writes and waiting, for POSIX and Windows. |
+| `src/nimdbg_child.nim` | Starting the program and reporting how it ended. |
 | `src/nimdbg_zip.nim` | Minimal ZIP writer used to build the `.vsix`. |
 | `vscode/extension.nim` | Extension glue, compiled to JavaScript with `nim js`. |
 | `vscode/package.json` | Extension manifest. The version here is the version of the `.vsix`. |
