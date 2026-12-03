@@ -90,6 +90,12 @@ proc start(program: string, stopOnEntry: bool, also: seq[string] = @[]) =
   let launched = request("launch", %*{"program": program, "stopOnEntry": stopOnEntry,
                                       "alsoDebug": also})
   check launched["success"].getBool, program.extractFilename & " builds and launches"
+  if not launched["success"].getBool:
+    # Say why: the message, and the compiler's output from the Debug Console.
+    echo "        ", launched{"message"}.getStr
+    for e in transcript:
+      if e{"event"}.getStr == "output": stdout.write e{"body", "output"}.getStr
+    quit(1)
   discard waitEvent("initialized")
 
 proc breakAt(file: string, bps: JsonNode): JsonNode =

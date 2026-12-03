@@ -257,7 +257,22 @@ proc runAdapter() =
     timeoutMs = (if inTerminal: 30_000 else: -1))
   if not conn.ok:
     removeSession(session)
-    fail(launch, "nimdbg: the program ended before the debugger could attach")
+    # Show what the program printed and how it ended: that is the reason.
+    var why = ""
+    if child.started:
+      if childOut != noFd:
+        var text = ""
+        var buf: array[4096, char]
+        while true:
+          let n = readSome(childOut, addr buf[0], buf.len)
+          if n <= 0: break
+          let at = text.len
+          text.setLen(at + n)
+          copyMem(addr text[at], addr buf[0], n)
+        if text.len > 0: output("stderr", text)
+      let (code, crash) = child.wait()
+      why = if crash.len > 0: " (it crashed: " & crash & ")" else: " (exit code " & $code & ")"
+    fail(launch, "nimdbg: the program ended before the debugger could attach" & why)
   sendMessage(conn.toProg, launch)   # the program answers the launch itself
 
   # Phase 3: relay.
@@ -386,9 +401,14 @@ proc package(outPath = ""): string =
 proc installVscode() =
   let vsix = package()
   for editor in ["code-server", "code", "codium"]:
-    if findExe(editor).len > 0:
+    let exe = findExe(editor)
+    if exe.len > 0:
       echo "nimdbg: installing into ", editor, " …"
-      if execCmd(editor & " --install-extension " & quoteShell(vsix) & " --force") == 0:
+      var cmd = quoteShell(exe) & " --install-extension " & quoteShell(vsix) & " --force"
+      # On Windows `code` is a batch file (code.cmd), which only cmd.exe can
+      # run; cmd.exe drops the outermost pair of quotes, hence the extra pair.
+      when defined(windows): cmd = "\"" & cmd & "\""
+      if execShellCmd(cmd) == 0:
         echo "nimdbg: installed. Reload the editor window to activate it."
         return
   echo "nimdbg: could not install automatically. In the editor, run ",
